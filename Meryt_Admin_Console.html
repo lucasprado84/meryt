@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Meryt Admin | Console de Gestão</title>
+
+    <!-- UI Framework & Icons -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;700;800&display=swap"
+        rel="stylesheet">
+
+    <!-- Firebase SDKs -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, onSnapshot, query, orderBy, serverTimestamp, doc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- CONFIGURAÇÃO ---
+        const firebaseConfig = JSON.parse(__firebase_config);
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+        let currentOrgId = null;
+        let unsubscribeAssessments = null;
+
+        // --- 1. AUTENTICAÇÃO ---
+        async function initAuth() {
+            try {
+                await signInAnonymously(auth);
+            } catch (error) {
+                console.error("Auth Error:", error);
+                alert("Erro de conexão. Recarregue.");
+            }
+        }
+
+        onAuthStateChanged(auth, (user) => {
+            if (user) {
+                document.getElementById('loading-overlay').classList.add('hidden');
+                loadOrganizations(user.uid);
+            }
+        });
+
+        initAuth();
+
+        // --- 2. GESTÃO DE ORGANIZAÇÕES ---
+
+        window.createOrganization = async function () {
+            const nameInput = document.getElementById('new-org-name');
+            const name = nameInput.value.trim();
+
+            if (!name) return alert("Digite o nome da equipa/projeto.");
+
+            const btn = document.getElementById('btn-create');
+            btn.innerHTML = `<span class="animate-spin mr-2">⏳</span> Criando...`;
+            btn.disabled = true;
+
+            try {
+                // Estrutura: /artifacts/{appId}/public/data/organizations
+                await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'organizations'), {
+                    name: name,
+                    createdAt: serverTimestamp(),
+                    createdBy: auth.currentUser.uid
+                });
+
+                nameInput.value = '';
+                showToast("Sala criada com sucesso!");
+            } catch (error) {
+                console.error(error);
+                alert("Erro ao criar sala.");
+            } finally {
+                btn.innerHTML = "Criar Sala";
+                btn.disabled = false;
+            }
+        }
+
+        function loadOrganizations(userId) {
+            const listContainer = document.getElementById('org-list-container');
+            const q = query(collection(db, 'artifacts', appId, 'public', 'data', 'organizations'), orderBy('createdAt', 'desc'));
+
+            onSnapshot(q, (snapshot) => {
+                listContainer.innerHTML = '';
+
+                if (snapshot.empty) {
+                    listContainer.innerHTML = `
+                        <div class="col-span-full py-12 text-center border-2 border-dashed border-slate-200 rounded-xl bg-slate-50">
+                            <p class="text-slate-400 font-medium">Nenhuma sala ativa.</p>
+                            <p class="text-xs text-slate-400 mt-1">Crie a primeira sala acima para começar.</p>
+                        </div>`;
+                    return;
+                }
+
+                snapshot.forEach(docSnap => {
+                    const data = docSnap.data();
+                    const date = data.createdAt ? new Date(data.createdAt.seconds * 1000).toLocaleDateString() : 'Hoje';
+
+                    const card = document.createElement('div');
+                    card.className = "bg-white p-5 rounded-xl border border-slate-200 shadow-sm hover:shadow-md transition flex flex-col relative group";
+                    card.innerHTML = `
+                        <div class="flex justify-between items-start mb-3">
+                            <div class="bg-indigo-50 text-indigo-600 p-2 rounded-lg">
+                                <i data-lucide="building-2" class="w-5 h-5"></i>
+                            </div>
+                            <span class="text-[10px] font-mono text-slate-400">${date}</span>
+                        </div>
+                        <h3 class="font-bold text-slate-800 text-lg mb-1 truncate">${data.name}</h3>
+                        <p class="text-xs text-slate-400 font-mono mb-6 flex items-center gap-1">
+                            ID: <span class="bg-slate-100 px-1 rounded select-all">${docSnap.id}</span>
+                        </p>
+                        
+                        <div class="mt-auto flex gap-2">
+                            <button onclick="openDashboard('${docSnap.id}', '${data.name}')" class="flex-1 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold py-2.5 rounded-lg transition">
+                                Acessar Painel
+                            </button>
+                            <button onclick="copyId('${docSnap.id}')" class="px-3 border border-slate-200 hover:bg-slate-50 text-slate-600 rounded-lg transition" title="Copiar ID">
+                                <i data-lucide="copy" class="w-4 h-4"></i>
+                            </button>
+                        </div>
+                        <button onclick="deleteOrg('${docSnap.id}')" class="absolute top-3 right-3 text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition p-1">
+                            <i data-lucide="trash-2" class="w-4 h-4"></i>
+                        </button>
+                    `;
+                    listContainer.appendChild(card);
+                });
+                lucide.createIcons();
+            });
+        }
+
+        window.deleteOrg = async function (id) {
+            if (confirm("Deseja realmente excluir esta sala? Dados associados podem ser perdidos.")) {
+                try {
+                    await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'organizations', id));
+                    showToast("Sala removida.");
+                } catch (e) { console.error(e); }
+            }
+        }
+
+        window.copyId = function (id) {
+            navigator.clipboard.writeText(id).then(() => showToast("ID copiado para a área de transferência!"));
+        }
+
+        // --- 3. DASHBOARD (LÓGICA E VISUALIZAÇÃO) ---
+
+        window.openDashboard = function (orgId, name) {
+            currentOrgId = orgId;
+            document.getElementById('view-home').classList.add('hidden');
+            document.getElementById('view-dashboard').classList.remove('hidden');
+
+            document.getElementById('dash-title').innerText = name;
+            document.getElementById('dash-id').innerText = orgId;
+
+            initChart();
+            subscribeToData(orgId);
+        }
+
+        window.exitDashboard = function () {
+            if (unsubscribeAssessments) unsubscribeAssessments();
+            currentOrgId = null;
+            document.getElementById('view-dashboard').classList.add('hidden');
+            document.getElementById('view-home').classList.remove('hidden');
+        }
+
+        function subscribeToData(orgId) {
+            const q = query(collection(db, 'artifacts', appId, 'public', 'data', 'assessments'));
+
+            document.getElementById('table-body').innerHTML = '<tr><td colspan="4" class="p-8 text-center"><div class="animate-spin w-6 h-6 border-2 border-indigo-600 border-t-transparent rounded-full mx-auto"></div></td></tr>';
+
+            unsubscribeAssessments = onSnapshot(q, (snapshot) => {
+                // Agregação de dados: Agrupar avaliações pelo "targetName" (Nome do Avaliado)
+                const membersMap = new Map();
+
+                snapshot.forEach(docSnap => {
+                    const d = docSnap.data();
+                    if (d.orgId !== orgId) return; // Filtro Client-side
+
+                    if (!membersMap.has(d.targetName)) {
+                        membersMap.set(d.targetName, {
+                            name: d.targetName,
+                            role: d.targetRole,
+                            sumGc: 0,
+                            sumGi: 0,
+                            count: 0
+                        });
+                    }
+
+                    const member = membersMap.get(d.targetName);
+                    // Média das dimensões daquela avaliação específica
+                    const assessmentAvgGc = d.results.avgGc || 0;
+                    const assessmentAvgGi = d.results.avgGi || 0;
+
+                    member.sumGc += assessmentAvgGc;
+                    member.sumGi += assessmentAvgGi;
+                    member.count += 1;
+                });
+
+                // Preparar dados para o gráfico e tabela
+                const plotData = [];
+                const tableRows = [];
+                let totalOrgGc = 0;
+                let totalOrgGi = 0;
+                let totalMembers = 0;
+
+                membersMap.forEach(m => {
+                    const avgGc = m.sumGc / m.count;
+                    const avgGi = m.sumGi / m.count;
+
+                    totalOrgGc += avgGc;
+                    totalOrgGi += avgGi;
+                    totalMembers++;
+
+                    plotData.push({
+                        x: avgGc,
+                        y: avgGi,
+                        label: m.name,
+                        role: m.role,
+                        count: m.count // Quantas avaliações recebeu
+                    });
+
+                    // Determinar Status Lógico
+                    let statusHtml = '';
+                    if (avgGi > 0.15) statusHtml = '<span class="bg-amber-100 text-amber-700 px-2 py-1 rounded text-[10px] font-bold uppercase border border-amber-200">Ambíguo</span>';
+                    else if (avgGc > 0.2) statusHtml = '<span class="bg-emerald-100 text-emerald-700 px-2 py-1 rounded text-[10px] font-bold uppercase border border-emerald-200">Saudável</span>';
+                    else if (avgGc < -0.2) statusHtml = '<span class="bg-rose-100 text-rose-700 px-2 py-1 rounded text-[10px] font-bold uppercase border border-rose-200">Crítico</span>';
+                    else statusHtml = '<span class="bg-slate-100 text-slate-500 px-2 py-1 rounded text-[10px] font-bold uppercase border border-slate-200">Neutro</span>';
+
+                    tableRows.push(`
+                        <tr class="border-b border-slate-50 hover:bg-slate-50/50 transition text-sm">
+                            <td class="p-4 font-medium text-slate-700">
+                                ${m.name}
+                                <div class="text-[10px] text-slate-400 md:hidden">${m.role}</div>
+                            </td>
+                            <td class="p-4 text-slate-500 hidden md:table-cell">${m.role}</td>
+                            <td class="p-4 font-mono text-xs text-slate-600">
+                                <span title="Certeza">Gc: ${avgGc.toFixed(2)}</span> <span class="text-slate-300 mx-1">|</span> <span title="Contradição">Gi: ${avgGi.toFixed(2)}</span>
+                            </td>
+                            <td class="p-4 text-center text-xs text-slate-400">${m.count}</td>
+                            <td class="p-4 text-right">${statusHtml}</td>
+                        </tr>
+                    `);
+                });
+
+                // Atualizar UI
+                document.getElementById('table-body').innerHTML = tableRows.length ? tableRows.join('') : '<tr><td colspan="5" class="p-8 text-center text-slate-400 italic">Aguardando dados... Envie o ID para a equipa.</td></tr>';
+
+                updateChart(plotData);
+                updateKPIs(totalMembers, totalOrgGc, totalOrgGi);
+            });
+        }
+
+        function updateKPIs(count, totalGc, totalGi) {
+            document.getElementById('kpi-members').innerText = count;
+
+            const elStatus = document.getElementById('kpi-health');
+            if (count === 0) {
+                elStatus.innerText = "--";
+                elStatus.className = "text-xl font-bold text-slate-300";
+                return;
+            }
+
+            const avgGc = totalGc / count;
+            const avgGi = totalGi / count;
+
+            if (avgGi > 0.15) {
+                elStatus.innerText = "Tensão / Ambiguidade";
+                elStatus.className = "text-lg font-bold text-amber-600";
+            } else if (avgGc > 0.2) {
+                elStatus.innerText = "Alta Performance";
+                elStatus.className = "text-lg font-bold text-emerald-600";
+            } else if (avgGc < -0.2) {
+                elStatus.innerText = "Conflito / Atrito";
+                elStatus.className = "text-lg font-bold text-rose-600";
+            } else {
+                elStatus.innerText = "Inércia / Distância";
+                elStatus.className = "text-lg font-bold text-slate-500";
+            }
+        }
+
+        // --- 4. GRÁFICO (CHART.JS) ---
+        let radarChart;
+
+        function initChart() {
+            const ctx = document.getElementById('radarChart').getContext('2d');
+
+            // Plugin de Background (Reticulado Lógico)
+            const bgPlugin = {
+                id: 'logicLattice',
+                beforeDraw: (chart) => {
+                    const { ctx, chartArea: { top, bottom, left, right }, scales: { x, y } } = chart;
+                    const mx = x.getPixelForValue(0);
+                    const my = y.getPixelForValue(0);
+
+                    ctx.save();
+
+                    // Q1 (Sup Dir) - Ambiguidade (Amarelo)
+                    ctx.fillStyle = 'rgba(251, 191, 36, 0.06)';
+                    ctx.fillRect(mx, top, right - mx, my - top);
+
+                    // Q2 (Sup Esq) - Conflito (Vermelho)
+                    ctx.fillStyle = 'rgba(244, 63, 94, 0.06)';
+                    ctx.fillRect(left, top, mx - left, my - top);
+
+                    // Q3 (Inf Esq) - Indiferença (Cinza)
+                    ctx.fillStyle = 'rgba(241, 245, 249, 0.6)';
+                    ctx.fillRect(left, my, mx - left, bottom - my);
+
+                    // Q4 (Inf Dir) - Verdade (Verde)
+                    ctx.fillStyle = 'rgba(16, 185, 129, 0.06)';
+                    ctx.fillRect(mx, my, right - mx, bottom - my);
+
+                    // Eixos
+                    ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
+                    ctx.beginPath();
+                    ctx.moveTo(left, my); ctx.lineTo(right, my);
+                    ctx.moveTo(mx, top); ctx.lineTo(mx, bottom);
+                    ctx.stroke();
+                    ctx.restore();
+                }
+            };
+
+            if (radarChart) radarChart.destroy();
+
+            radarChart = new Chart(ctx, {
+                type: 'scatter',
+                data: { datasets: [{ label: 'Membros', data: [] }] },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        x: { min: -1, max: 1, title: { display: true, text: 'Grau de Certeza (Gc)' }, grid: { display: false } },
+                        y: { min: -1, max: 1, title: { display: true, text: 'Grau de Contradição (Gi)' }, grid: { display: false } }
+                    },
+                    plugins: {
+                        legend: { display: false },
+                        tooltip: {
+                            backgroundColor: '#1e293b',
+                            padding: 10,
+                            callbacks: {
+                                label: (c) => `${c.raw.label} (${c.raw.count} avaliações)`
+                            }
+                        }
+                    }
+                },
+                plugins: [bgPlugin]
+            });
+        }
+
+        function updateChart(data) {
+            if (!radarChart) return;
+
+            const colors = data.map(p => {
+                if (p.y > 0.15) return '#d97706'; // Amarelo
+                if (p.x > 0.2) return '#059669'; // Verde
+                if (p.x < -0.2) return '#e11d48'; // Vermelho
+                return '#64748b'; // Cinza
+            });
+
+            radarChart.data.datasets[0].data = data;
+            radarChart.data.datasets[0].pointBackgroundColor = colors;
+            radarChart.data.datasets[0].pointBorderColor = '#fff';
+            radarChart.data.datasets[0].pointRadius = 8;
+            radarChart.update();
+        }
+
+        // Utils
+        function showToast(msg) {
+            const toast = document.createElement('div');
+            toast.className = "fixed bottom-5 right-5 bg-slate-800 text-white px-6 py-3 rounded-lg shadow-xl text-sm font-bold z-50 animate-[slideUp_0.3s_ease-out]";
+            toast.innerText = msg;
+            document.body.appendChild(toast);
+            setTimeout(() => {
+                toast.classList.add('opacity-0', 'translate-y-2');
+                setTimeout(() => toast.remove(), 300);
+            }, 3000);
+        }
+
+    </script>
+    <style>
+        body {
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            background-color: #F8FAFC;
+        }
+
+        @keyframes slideUp {
+            from {
+                transform: translateY(20px);
+                opacity: 0;
+            }
+
+            to {
+                transform: translateY(0);
+                opacity: 1;
+            }
+        }
+    </style>
+</head>
+
+<body class="text-slate-600 h-screen overflow-hidden flex flex-col">
+
+    <!-- Loading Overlay -->
+    <div id="loading-overlay" class="fixed inset-0 bg-white z-[60] flex items-center justify-center flex-col">
+        <div class="w-12 h-12 border-4 border-slate-200 border-t-indigo-600 rounded-full animate-spin mb-4"></div>
+        <p class="text-sm font-bold text-slate-400">Carregando Admin...</p>
+    </div>
+
+    <!-- TELA 1: HOME (Listagem) -->
+    <div id="view-home" class="flex-1 overflow-y-auto bg-slate-50">
+        <div class="max-w-6xl mx-auto p-6 md:p-10">
+
+            <!-- Header -->
+            <header class="mb-10 flex flex-col md:flex-row justify-between items-start md:items-end gap-4">
+                <div>
+                    <h1 class="text-3xl font-extrabold text-slate-900 tracking-tight">Meryt Admin</h1>
+                    <p class="text-slate-500 mt-1">Plataforma de Gestão de Cultura Relacional</p>
+                </div>
+                <div class="bg-white px-4 py-2 rounded-full border border-slate-200 shadow-sm flex items-center gap-2">
+                    <span class="relative flex h-3 w-3">
+                        <span
+                            class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                        <span class="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
+                    </span>
+                    <span class="text-xs font-bold text-slate-600 uppercase">Sistema Ativo</span>
+                </div>
+            </header>
+
+            <!-- Criador de Sala -->
+            <div class="bg-indigo-600 rounded-2xl p-1 shadow-2xl shadow-indigo-200 mb-12">
+                <div
+                    class="bg-indigo-900/40 backdrop-blur-md rounded-xl p-8 flex flex-col md:flex-row gap-6 items-end border border-white/10">
+                    <div class="flex-1 w-full">
+                        <label class="text-xs font-bold uppercase text-indigo-200 mb-2 block tracking-wider">Nova Sala
+                            de Avaliação</label>
+                        <input type="text" id="new-org-name" placeholder="Ex: Avaliação Q3 - Equipa Comercial"
+                            class="w-full bg-white/10 border border-white/20 rounded-lg px-4 py-3 text-white placeholder-indigo-300 focus:bg-white/20 focus:ring-2 focus:ring-indigo-400 outline-none transition">
+                    </div>
+                    <button id="btn-create" onclick="createOrganization()"
+                        class="w-full md:w-auto bg-white hover:bg-indigo-50 text-indigo-900 font-bold py-3 px-8 rounded-lg shadow-lg transition active:scale-95 flex items-center justify-center">
+                        Criar Sala
+                    </button>
+                </div>
+            </div>
+
+            <!-- Lista -->
+            <div>
+                <h2 class="text-lg font-bold text-slate-800 mb-6 flex items-center gap-2">
+                    <i data-lucide="layout-dashboard" class="w-5 h-5 text-slate-400"></i> Salas Gerenciadas
+                </h2>
+                <div id="org-list-container" class="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
+                    <!-- Cards via JS -->
+                    <div class="col-span-full py-12 text-center opacity-50">
+                        <div
+                            class="w-8 h-8 border-2 border-slate-300 border-t-slate-500 rounded-full animate-spin mx-auto">
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- TELA 2: DASHBOARD -->
+    <div id="view-dashboard" class="hidden flex flex-col h-full bg-slate-50">
+
+        <!-- Navbar -->
+        <nav
+            class="bg-white border-b border-slate-200 px-6 py-3 flex justify-between items-center shadow-sm z-20 sticky top-0">
+            <div class="flex items-center gap-4">
+                <button onclick="exitDashboard()" class="p-2 hover:bg-slate-100 rounded-lg text-slate-500 transition"
+                    title="Voltar">
+                    <i data-lucide="arrow-left" class="w-5 h-5"></i>
+                </button>
+                <div class="h-6 w-px bg-slate-200"></div>
+                <div>
+                    <h2 id="dash-title"
+                        class="font-bold text-slate-900 text-lg leading-tight truncate max-w-[200px] md:max-w-md">...
+                    </h2>
+                    <div class="flex items-center gap-2 cursor-pointer group hover:bg-slate-50 rounded px-1 -ml-1 transition"
+                        onclick="copyId(document.getElementById('dash-id').innerText)">
+                        <span class="text-[10px] font-mono text-slate-400" id="dash-id">...</span>
+                        <i data-lucide="copy" class="w-3 h-3 text-slate-300 group-hover:text-indigo-500"></i>
+                    </div>
+                </div>
+            </div>
+
+            <div class="flex gap-8 text-right">
+                <div>
+                    <div class="text-[10px] font-bold uppercase text-slate-400 tracking-wider">Membros Avaliados</div>
+                    <div id="kpi-members" class="text-xl font-bold text-slate-800 leading-none mt-1">0</div>
+                </div>
+                <div class="hidden md:block">
+                    <div class="text-[10px] font-bold uppercase text-slate-400 tracking-wider">Diagnóstico Geral</div>
+                    <div id="kpi-health" class="text-xl font-bold text-slate-300 leading-none mt-1">--</div>
+                </div>
+            </div>
+        </nav>
+
+        <!-- Main Content -->
+        <main class="flex-1 overflow-hidden flex flex-col md:flex-row p-4 md:p-6 gap-4">
+
+            <!-- Gráfico -->
+            <div
+                class="w-full md:w-2/3 bg-white rounded-2xl shadow-sm border border-slate-200 flex flex-col p-5 relative">
+                <div class="flex justify-between items-start mb-2 relative z-10">
+                    <div>
+                        <h3 class="font-bold text-slate-800 flex items-center gap-2">
+                            <i data-lucide="radar" class="w-4 h-4 text-indigo-500"></i> Radar Paraconsistente
+                        </h3>
+                        <p class="text-xs text-slate-400">Perceção média da equipa (Agregado)</p>
+                    </div>
+                    <!-- Legenda -->
+                    <div class="flex gap-2">
+                        <div class="flex items-center gap-1"><span
+                                class="w-2 h-2 rounded-full bg-emerald-500"></span><span
+                                class="text-[10px] font-bold uppercase text-slate-500">Saudável</span></div>
+                        <div class="flex items-center gap-1"><span
+                                class="w-2 h-2 rounded-full bg-amber-500"></span><span
+                                class="text-[10px] font-bold uppercase text-slate-500">Ambíguo</span></div>
+                        <div class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-500"></span><span
+                                class="text-[10px] font-bold uppercase text-slate-500">Crítico</span></div>
+                    </div>
+                </div>
+
+                <div class="flex-1 relative w-full min-h-[300px]">
+                    <canvas id="radarChart"></canvas>
+                </div>
+            </div>
+
+            <!-- Tabela -->
+            <div
+                class="w-full md:w-1/3 bg-white rounded-2xl shadow-sm border border-slate-200 flex flex-col overflow-hidden">
+                <div class="p-4 border-b border-slate-100 bg-slate-50/50">
+                    <h3 class="font-bold text-slate-700 text-sm uppercase tracking-wide">Colaboradores</h3>
+                </div>
+                <div class="flex-1 overflow-y-auto">
+                    <table class="w-full text-left border-collapse">
+                        <thead
+                            class="sticky top-0 bg-white shadow-sm text-[10px] font-bold text-slate-400 uppercase tracking-wider z-10">
+                            <tr>
+                                <th class="p-4">Nome</th>
+                                <th class="p-4 hidden md:table-cell">Cargo</th>
+                                <th class="p-4">Scores (Gc|Gi)</th>
+                                <th class="p-4 text-center">Nº</th>
+                                <th class="p-4 text-right">Status</th>
+                            </tr>
+                        </thead>
+                        <tbody id="table-body" class="text-sm">
+                            <!-- JS Inject -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+        </main>
+    </div>
+
+    <script>lucide.createIcons();</script>
+</body>
+
+</html>

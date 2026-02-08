@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Meryt | Avaliação de Equipe</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;700&display=swap"
+        rel="stylesheet">
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, doc, getDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        const firebaseConfig = JSON.parse(__firebase_config);
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+        let currentOrgId = null;
+
+        // Auth
+        signInAnonymously(auth).then(() => {
+            document.getElementById('loading').classList.add('hidden');
+            document.getElementById('login-screen').classList.remove('hidden');
+        });
+
+        // Entrar na Sala
+        window.joinRoom = async function () {
+            const code = document.getElementById('room-code').value.trim();
+            if (!code) return alert("Digite o código da sala.");
+
+            const btn = document.getElementById('join-btn');
+            btn.innerHTML = "Verificando...";
+            btn.disabled = true;
+
+            try {
+                // Verifica se a organização existe
+                const orgRef = doc(db, 'artifacts', appId, 'public', 'data', 'organizations', code);
+                const orgSnap = await getDoc(orgRef);
+
+                if (orgSnap.exists()) {
+                    currentOrgId = code;
+                    document.getElementById('org-name-display').innerText = orgSnap.data().name;
+                    document.getElementById('login-screen').classList.add('hidden');
+                    document.getElementById('form-screen').classList.remove('hidden');
+                } else {
+                    alert("Sala não encontrada. Verifique o código com seu gestor.");
+                }
+            } catch (e) {
+                console.error(e);
+                alert("Erro de conexão.");
+            } finally {
+                btn.innerHTML = "Entrar";
+                btn.disabled = false;
+            }
+        }
+
+        // Enviar Avaliação
+        window.submitAssessment = async function () {
+            const targetName = document.getElementById('target-name').value;
+            const targetRole = document.getElementById('target-role').value;
+
+            if (!targetName) return alert("Preencha o nome do avaliado.");
+
+            const dimensions = ['trust', 'coop', 'info', 'loyal', 'power'];
+            const payload = {};
+            const results = {};
+
+            // Coleta e Cálculo da Lógica Paraconsistente
+            dimensions.forEach(dim => {
+                const pos = parseInt(document.getElementById(`pos-${dim}`).value) / 100; // mu
+                const neg = parseInt(document.getElementById(`neg-${dim}`).value) / 100; // lambda
+
+                payload[dim] = { mu: pos, lambda: neg };
+
+                // Cálculo LPA2v
+                results[dim] = {
+                    gc: pos - neg,       // Grau de Certeza
+                    gi: pos + neg - 1    // Grau de Contradição
+                };
+            });
+
+            // Média Geral para o Gráfico Radar
+            const avgGc = Object.values(results).reduce((a, b) => a + b.gc, 0) / 5;
+            const avgGi = Object.values(results).reduce((a, b) => a + b.gi, 0) / 5;
+
+            try {
+                await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'assessments'), {
+                    orgId: currentOrgId,
+                    targetName,
+                    targetRole,
+                    dimensions: payload,
+                    results: { ...results, avgGc, avgGi },
+                    createdAt: serverTimestamp(),
+                    evaluatorId: auth.currentUser.uid
+                });
+
+                document.getElementById('form-screen').classList.add('hidden');
+                document.getElementById('success-screen').classList.remove('hidden');
+            } catch (e) {
+                console.error(e);
+                alert("Erro ao enviar.");
+            }
+        }
+
+        window.resetForm = function () {
+            document.getElementById('target-name').value = '';
+            document.getElementById('target-role').value = '';
+            document.querySelectorAll('input[type=range]').forEach(el => el.value = 50);
+            updateAllLabels();
+            document.getElementById('success-screen').classList.add('hidden');
+            document.getElementById('form-screen').classList.remove('hidden');
+        }
+
+        window.updateLabel = function (input, id) {
+            document.getElementById(id).innerText = input.value + '%';
+        }
+
+        function updateAllLabels() {
+            document.querySelectorAll('input[type=range]').forEach(input => {
+                const spanId = input.id.replace('pos-', 'val-pos-').replace('neg-', 'val-neg-');
+                if (document.getElementById(spanId)) updateLabel(input, spanId);
+            });
+        }
+    </script>
+
+    <style>
+        body {
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            background: #F8FAFC;
+        }
+
+        .slider-thumb::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 20px;
+            width: 20px;
+            border-radius: 50%;
+            background: #fff;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+            border: 2px solid currentColor;
+            margin-top: -8px;
+        }
+
+        .slider-track {
+            height: 4px;
+            border-radius: 2px;
+        }
+    </style>
+</head>
+
+<body class="text-slate-600">
+
+    <!-- Loading -->
+    <div id="loading" class="fixed inset-0 bg-white z-50 flex items-center justify-center">
+        <div class="animate-spin h-8 w-8 border-2 border-indigo-600 rounded-full border-t-transparent"></div>
+    </div>
+
+    <!-- 1. Login Screen -->
+    <div id="login-screen" class="hidden min-h-screen flex flex-col items-center justify-center p-6">
+        <div class="w-full max-w-md bg-white p-8 rounded-2xl shadow-xl border border-slate-100 text-center">
+            <div
+                class="w-12 h-12 bg-indigo-50 rounded-xl flex items-center justify-center mx-auto mb-4 text-indigo-600">
+                <i data-lucide="scan-face" class="w-6 h-6"></i>
+            </div>
+            <h1 class="text-2xl font-bold text-slate-900">Acesso Meryt</h1>
+            <p class="text-slate-400 mb-8 text-sm">Insira o ID da organização fornecido pelo gestor.</p>
+
+            <input type="text" id="room-code" placeholder="Cole o ID aqui (ex: ORG-123)"
+                class="w-full mb-4 px-4 py-3 rounded-lg border border-slate-200 focus:ring-2 focus:ring-indigo-500 outline-none text-center font-mono uppercase font-bold">
+
+            <button id="join-btn" onclick="joinRoom()"
+                class="w-full bg-indigo-600 text-white py-3 rounded-lg font-bold hover:bg-indigo-700 transition">
+                Entrar
+            </button>
+        </div>
+    </div>
+
+    <!-- 2. Form Screen -->
+    <div id="form-screen" class="hidden min-h-screen pb-20">
+        <header
+            class="bg-white px-6 py-4 border-b border-slate-100 sticky top-0 z-10 shadow-sm flex justify-between items-center">
+            <div>
+                <h2 class="font-bold text-slate-800 leading-tight">Nova Avaliação</h2>
+                <p class="text-xs text-slate-400" id="org-name-display">...</p>
+            </div>
+            <button onclick="location.reload()" class="text-xs text-slate-400">Sair</button>
+        </header>
+
+        <main class="max-w-xl mx-auto p-6 space-y-8">
+            <!-- Dados do Avaliado -->
+            <div class="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
+                <h3 class="text-xs font-bold uppercase text-slate-400 mb-4">Quem está sendo avaliado?</h3>
+                <div class="space-y-4">
+                    <input type="text" id="target-name" placeholder="Nome Completo"
+                        class="w-full px-4 py-2 rounded-lg bg-slate-50 border-none focus:ring-1 focus:ring-indigo-500">
+                    <input type="text" id="target-role" placeholder="Cargo / Função"
+                        class="w-full px-4 py-2 rounded-lg bg-slate-50 border-none focus:ring-1 focus:ring-indigo-500">
+                </div>
+            </div>
+
+            <!-- Dimensões -->
+            <div id="dimensions-list">
+                <!-- Template de Dimensão -->
+                <script>
+                    const dims = [
+                        { id: 'trust', label: 'Confiança', desc: 'Competência técnica e integridade moral' },
+                        { id: 'coop', label: 'Cooperação', desc: 'Ajuda mútua e trabalho em equipe' },
+                        { id: 'info', label: 'Comunicação', desc: 'Clareza e transparência na troca de dados' },
+                        { id: 'loyal', label: 'Lealdade', desc: 'Defesa do grupo e comprometimento' },
+                        { id: 'power', label: 'Poder', desc: 'Equilíbrio e justiça no uso da influência' }
+                    ];
+
+                    dims.forEach(d => {
+                        document.write(`
+                            <div class="bg-white p-6 rounded-xl border border-slate-200 shadow-sm mb-4">
+                                <div class="flex items-center gap-2 mb-1">
+                                    <div class="w-1 h-4 bg-indigo-500 rounded-full"></div>
+                                    <h3 class="font-bold text-slate-800">${d.label}</h3>
+                                </div>
+                                <p class="text-xs text-slate-400 mb-6">${d.desc}</p>
+                                
+                                <div class="space-y-6">
+                                    <!-- Positivo -->
+                                    <div>
+                                        <div class="flex justify-between text-xs font-bold uppercase text-emerald-600 mb-2">
+                                            <span>Pontos Fortes</span> <span id="val-pos-${d.id}">50%</span>
+                                        </div>
+                                        <input type="range" id="pos-${d.id}" min="0" max="100" value="50" class="w-full slider-thumb text-emerald-500" oninput="updateLabel(this, 'val-pos-${d.id}')">
+                                    </div>
+                                    <!-- Negativo -->
+                                    <div>
+                                        <div class="flex justify-between text-xs font-bold uppercase text-rose-600 mb-2">
+                                            <span>Pontos Fracos</span> <span id="val-neg-${d.id}">50%</span>
+                                        </div>
+                                        <input type="range" id="neg-${d.id}" min="0" max="100" value="50" class="w-full slider-thumb text-rose-500" oninput="updateLabel(this, 'val-neg-${d.id}')">
+                                    </div>
+                                </div>
+                            </div>
+                        `);
+                    });
+                </script>
+            </div>
+
+            <button onclick="submitAssessment()"
+                class="w-full bg-slate-900 text-white py-4 rounded-xl font-bold shadow-lg shadow-slate-200 active:scale-95 transition">
+                Enviar Avaliação
+            </button>
+        </main>
+    </div>
+
+    <!-- 3. Success Screen -->
+    <div id="success-screen" class="hidden min-h-screen flex flex-col items-center justify-center p-6 text-center">
+        <div
+            class="w-20 h-20 bg-green-100 rounded-full flex items-center justify-center mb-6 text-green-600 animate-bounce">
+            <i data-lucide="check" class="w-10 h-10"></i>
+        </div>
+        <h2 class="text-2xl font-bold text-slate-900">Enviado!</h2>
+        <p class="text-slate-500 mb-8 max-w-xs mx-auto">Sua avaliação foi processada e sincronizada com o painel do
+            gestor.</p>
+        <button onclick="resetForm()"
+            class="px-8 py-3 bg-slate-100 text-slate-700 font-bold rounded-lg hover:bg-slate-200">
+            Avaliar outra pessoa
+        </button>
+    </div>
+
+    <script>lucide.createIcons();</script>
+</body>
+
+</html>
